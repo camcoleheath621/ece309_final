@@ -5,27 +5,47 @@
 #include <utility>
 
 bool PolicyChain::add(std::unique_ptr<Policy> child) {
-    // TODO
-    // Clue: a unique_ptr cannot be copied. Check for nullptr first, then
-    // children_.push_back(std::move(child)). Plain push_back(child) gives a
-    // long error mentioning "use of deleted function unique_ptr(const unique_ptr&)".
-    (void)child;
-    return false;
+    // Reject a policy if its null
+    if (child == nullptr) {
+        return false;   // report the policy as rejected
+    }
+
+    // Else transfer its ownership to the chain
+    children_.push_back(std::move(child));
+    return true;    // report the policy as added
 }
 
 std::size_t PolicyChain::size() const noexcept { return children_.size(); }
 
 Decision PolicyChain::evaluate(const CommandRequest& req) {
-    // TODO
-    // Clues:
-    //  * Handle the empty chain before the loop (Deny, policy "chain").
-    //  * Loop with  for (const auto& child : children_)  (the & matters:
-    //    unique_ptr can't be copied) and call child->evaluate(req).
-    //  * Don't keep a "most restrictive so far" maximum: that returns the
-    //    LAST Ask. Instead: return a Deny the moment you see one; remember
-    //    only the FIRST Ask; after the loop return that Ask if there was one.
-    //  * The enum is nested: write Decision::Kind::Deny, not Deny or
-    //    Decision::Deny.
-    (void)req;
-    return Decision::deny("not implemented", name());
+    // Deny if no configured policies are found
+    if (children_.empty()) {
+        return Decision::deny("No policies configured", name());
+    }
+
+    bool has_ask = false;   // track if an ask has been saved
+    Decision first_ask;     // store the first ask
+
+    // Evaluate policies in the order they arrived in
+    for (const auto& child : children_) {
+        Decision decision = child->evaluate(req);
+
+        // Stop at the first deny
+        if (decision.kind == Decision::Kind::Deny) {
+            return decision;    // preserve reason and policy name
+        }
+
+        // Save only the first ask decision
+        if(decision.kind == Decision::Kind::Ask && !has_ask) {
+            first_ask = decision;   // preserve reason and policy name
+            has_ask = true; // mark flag to prevent later triggering
+        }
+    }
+
+    // Return first confirmation request
+    if (has_ask) {
+         return first_ask;   
+    }
+
+    return Decision::allow("All policies allowed the request", name());
 }
