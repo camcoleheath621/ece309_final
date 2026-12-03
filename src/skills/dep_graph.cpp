@@ -1,37 +1,70 @@
 // src/skills/dep_graph.cpp — YOU IMPLEMENT. Spec §6.2.
 
 #include "skills/dep_graph.h"
+#include <algorithm> // Provides std::find
 
+// Register a skill unless its name already exists
 bool DepGraph::add_node(const std::string& name) {
-    // TODO
-    (void)name;
-    return false;
+    // Reject duplicates
+    if (requires_.find(name) != requires_.end()) {
+        return false;
+    }
+
+    //Else, register the skill
+    requires_[name] = std::vector<std::string>{};
+    return true;
 }
 
+// Add a requirement and its reverse connection
 bool DepGraph::add_edge(const std::string& from, const std::string& to) {
-    // TODO
-    (void)from;
-    (void)to;
+   auto it = requires_.find(from);
+   
+   // Reject a source skill that isn't known
+   if (it == requires_.end()) {
     return false;
+   }
+
+   auto& requirements = it->second; // access the sources requirement list
+
+   // Reject an existing requirement
+   if (std::find(requirements.begin(), requirements.end(), to) != requirements.end()) {
+    return false;
+   }
+
+   // Store requirement and the reverse connection
+   requirements.push_back(to);
+   required_by_[to].push_back(from);
+   return true;
 }
 
+// Check whether a skill is registered
 bool DepGraph::has_node(const std::string& name) const {
-    // TODO
-    (void)name;
+    // If the skill is founds its registered
+    if(requires_.find(name) != requires_.end()) {
+        return true;
+    }
+
+    // Else, the skill isn't registered
     return false;
 }
-
+// Return the number of registered skills
 std::size_t DepGraph::node_count() const noexcept {
-    // TODO
-    return 0;
+    return requires_.size();
 }
 
+// Return a skills stored requirements or an empty list if not found
 const std::vector<std::string>& DepGraph::requirements(const std::string& name) const {
-    // TODO: return the stored list; for an unknown name return a reference
-    // to an empty vector that outlives the call (e.g. a function-local
-    // static const).
-    (void)name;
-    static const std::vector<std::string> kNone;
+    
+    static const std::vector<std::string> kNone; // create an empty vector
+    
+    auto it = requires_.find(name); // lookup the skill
+
+    // Return stored requirements if skill exist
+    if (it != requires_.end()) {
+        return it->second;
+    }
+
+    // Else, it doesn't exist
     return kNone;
 }
 
