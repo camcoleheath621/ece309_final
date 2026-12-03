@@ -1,7 +1,9 @@
 // src/skills/dep_graph.cpp — YOU IMPLEMENT. Spec §6.2.
 
 #include "skills/dep_graph.h"
-#include <algorithm> // used for std::find 
+#include <algorithm>        // provides std::find 
+#include <unordered_set>    // provides the visited set
+#include <utility>          // provides std::move
 
 // Register a skill unless its name already exists
 bool DepGraph::add_node(const std::string& name) {
@@ -122,25 +124,11 @@ bool DepGraph::dfs(
             return true;            // report a successful visit
 }
 
-//
+// Find the skill loading order and check for errors
 bool DepGraph::order_from(
                         const std::string& root, 
                         std::vector<std::string>* out,
                         std::string* error) const {
-    // TODO: DFS with three colors (white / gray = on the current path /
-    // black = finished). Spec §6.2 gives the exact error strings, and
-    // Appendix D traces the diamond.
-    // Clues:
-    //  * Keep a vector<string> path of the gray nodes: push_back when a node
-    //    turns gray, pop_back when it turns black. When an edge reaches a
-    //    gray node x, the cycle is the part of path from x to the end, then
-    //    x again. Check yourself with a>b, a>c, c>a: the answer is
-    //    "cycle: a -> c -> a" (b is already finished and must not appear).
-    //  * Append a node to *out when it turns BLACK (after its requirements),
-    //    never when it turns gray.
-    //  * Order of checks for each edge: missing node, then gray (cycle),
-    //    then white (visit). Black: skip, that is not a cycle.
-    //  * Separators are exactly " -> " (space, dash, greater-than, space).
 
     // Reject an unknown skill at the root
     if (!has_node(root)) {
@@ -156,16 +144,40 @@ bool DepGraph::order_from(
     return dfs(root, color, path, out, error);  // start DFS and report its result
 }
 
+// Find the dependent skills on each level ordered by distance and alphabetically
 std::vector<std::string> DepGraph::dependents(const std::string& name) const {
-    // TODO: BFS over the reversed edges.
-    // Clues:
-    //  * Mark `name` itself as seen before you start, so a cycle can't add
-    //    it to the result.
-    //  * The order is by (distance, name). Easiest: sort each BFS level
-    //    alphabetically before appending it. Sorting the whole result by
-    //    name alone loses the nearest-first order.
-    //  * std::queue<std::pair<std::string, int>> (node, distance) works, or
-    //    process one level (a vector) at a time.
-    (void)name;
-    return {};
+
+    std::unordered_set<std::string> visited;
+    visited.insert(name);   // exclude the starting skill
+
+    std::vector<std::string> current_level{name};   // start at distance 0
+    std::vector<std::string> result;                // BFS order
+
+    // Go down one distance level at a time
+    while (!current_level.empty()) {
+        std::vector<std::string> next_level; // collect the next levels skills
+
+        // Lookup the dependets of each skill
+        for (const std::string& skill : current_level) {
+            auto it = required_by_.find(skill);
+
+            // Process the list if it exist
+            if (it != required_by_.end()) {
+                for (const std::string& dependent : it->second) {
+                    // add every dependent once
+                    if (visited.find(dependent) == visited.end()) {
+                        visited.insert(dependent);          // mark as discovered
+                        next_level.push_back(dependent);    // queue it for the next level
+                    }
+                }
+            }
+        }
+
+        // Append the distance level in alphabetical order
+        std::sort(next_level.begin(), next_level.end());
+        result.insert(result.end(), next_level.begin(), next_level.end());
+
+        current_level = std:: move(next_level); // go to the next level
+    }
+    return result;  // in order of nearest dependent
 }
