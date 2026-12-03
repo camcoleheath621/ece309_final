@@ -439,4 +439,49 @@ TEST(bst_avl_rotation_RL){
 
 }
 
+// Test 15: verify every message is retained when the token total fits
+TEST(ctx_everything_fits) {
+    // Create a message with a total of 30 tokens
+    std::vector <ContextItem> items {
+        {Role::User, 10, false},
+        {Role::Assistant, 20, false}
+    };
+
+    ContextPlan plan = select_context(items, 30, 0); // budget matches total
+
+    // Verify no messages were left behind or denied
+    CHECK_EQ(plan.keep, (std::vector<std::size_t>{0,1}));
+    CHECK_EQ(plan.total_tokens, std::size_t{30});
+    CHECK(!plan.over_budget); // verify retained tokens fit the budget
+}
+
+// Test 16: verify an empty policy chain denies request by default
+TEST(pol_empty_chain_denies) {
+    PolicyChain chain; // create an empty policy chain
+    CHECK_EQ(chain.size(), std::size_t{0}); // ensure its empty
+    
+    CommandRequest req; // create a command request
+    req.program = "ls"; // choose a program to evaluate
+
+    Decision decision = chain.evaluate(req); // evaluate with no policies
+
+    // Verify that the chain reports a denial
+    CHECK(decision.kind == Decision::Kind::Deny);
+    CHECK_EQ(decision.policy, std::string("chain"));
+    CHECK(!decision.reason.empty());
+}
+
+// Test 17: verify that duplicate skill names are rejected without increasing the count
+TEST(graph_duplicate_node) {
+    DepGraph graph; // create an empty graph
+
+    // Add the skill once and expect a rejected duplicate
+    REQUIRE(graph.add_node("read-csv"));
+    CHECK(!graph.add_node("read-csv"));
+
+    // Verify that the graph only has one skill
+    CHECK_EQ(graph.node_count(), std::size_t{1});
+    CHECK(graph.has_node("read-csv"));
+}
+
 int main(int argc, char** argv) { return mt::run_all(argc, argv); }
