@@ -484,4 +484,49 @@ TEST(graph_duplicate_node) {
     CHECK(graph.has_node("read-csv"));
 }
 
+// Test 18: verify that DFS reports unknown roots and missing requirements
+TEST(graph_unknown_root_missing_requirement) {
+    DepGraph graph;                 // create a new empty graph
+    std::vector<std::string> order; // store loading order
+    std::string error;              // store the error
+
+    // Reject an unknown starting skill
+    CHECK(!graph.order_from("unknown", &order, &error));
+    CHECK_EQ(error, std::string("unknown: unknown"));
+
+    // Register a skill that requires a skill not registered
+    REQUIRE(graph.add_node("report"));
+    REQUIRE(graph.add_edge("report", "missing"));
+
+    // Verify that the missing requirement is reported with the exact reason
+    CHECK(!graph.order_from("report", &order, &error));
+    CHECK_EQ(error, std::string("missing: missing (required by report)"));
+}
+
+// Test 19: verify the BFS ordering and protection against cycles
+TEST(graph_dependents_order_and_cycle) {
+    DepGraph graph;     // create an empty
+    
+    // Add the expected result
+    std::vector<std::string> expected{"export", "table", "report"};
+
+    // Register all four skills
+    REQUIRE(graph.add_node("report"));
+    REQUIRE(graph.add_node("table"));
+    REQUIRE(graph.add_node("numbers"));
+    REQUIRE(graph.add_node("export"));
+
+    // Connect the skills to their requirements
+    REQUIRE(graph.add_edge("report", "table"));
+    REQUIRE(graph.add_edge("table", "numbers"));
+    REQUIRE(graph.add_edge("export", "numbers"));
+
+    // Verify BFS order with alphabetical ordering at every level
+    CHECK_EQ(graph.dependents("numbers"), expected);
+
+    // Create a cycle and verify that the result stays the same
+    REQUIRE(graph.add_edge("numbers", "report"));
+    CHECK_EQ(graph.dependents("numbers"), expected);
+}
+
 int main(int argc, char** argv) { return mt::run_all(argc, argv); }
