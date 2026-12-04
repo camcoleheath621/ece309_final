@@ -46,6 +46,11 @@
 #include <cmath>
 #include <random>
 #include <algorithm>
+#include <chrono> 
+#include <functional> 
+#include <iostream> 
+#include <numeric> 
+#include <stdexcept>
 
 // =========================================================================
 // Memory — 4 examples
@@ -528,5 +533,196 @@ TEST(graph_dependents_order_and_cycle) {
     REQUIRE(graph.add_edge("numbers", "report"));
     CHECK_EQ(graph.dependents("numbers"), expected);
 }
+
+// Test 20: verify empty heap operations throw
+TEST(heap_empty_operations_throw) {
+    MinHeap<int> heap; // create an empty heap
+
+    CHECK_THROWS(heap.top(), std::out_of_range); // no root exists to read
+    CHECK_THROWS(heap.pop(), std::out_of_range); // no root exists to remove
+}
+
+// Test 21: verify top_k handles zero and oversized requests
+TEST(heap_top_k_edge_cases) {
+    std::vector<int> items{4, 1, 7};
+
+    CHECK(top_k(items, 0).empty()); // zero requested means no results
+
+    // An oversized request returns every item largest first
+    CHECK_EQ(top_k(items, 10), (std::vector<int>{7, 4, 1}));
+}
+
+// Test 22: verify caches with zero and one-entry capacities
+TEST(lru_zero_and_one_capacity) {
+    LruCache<int, int> zero(0);
+    zero.put(1, 10); // attempt to store an entry without capacity
+
+    CHECK_EQ(zero.size(), std::size_t{0});
+    CHECK(zero.get(1) == nullptr); // nothing should have been stored
+
+    LruCache<int, int> one(1);
+    one.put(1, 10);
+    one.put(2, 20); // the second key must evict the first
+
+    // Verify that the newer entry replaced the original
+    CHECK_EQ(one.size(), std::size_t{1});
+    CHECK(!one.contains(1));
+    CHECK(one.contains(2));
+    CHECK_EQ(one.stats().evictions, std::size_t{1});
+}
+
+// Test 23: verify protected messages survive an insufficient budget
+TEST(ctx_protected_messages_over_budget) {
+    std::vector<ContextItem> items{
+        {Role::System, 10, false},    // protected by role
+        {Role::Tool, 10, true},       // protected because pinned
+        {Role::User, 10, false},      // removable
+        {Role::Assistant, 10, false}  // protected as the newest message
+    };
+
+    ContextPlan plan = select_context(items, 20, 1);
+
+    // Keep all protected messages even when their total exceeds the budget
+    CHECK_EQ(plan.keep, (std::vector<std::size_t>{0, 1, 3}));
+    CHECK_EQ(plan.total_tokens, std::size_t{30});
+    CHECK(plan.over_budget);
+}
+
+// Test 24: verify individual allowlist, pattern, and confirmation decisions
+TEST(pol_individual_decisions) {
+    CommandRequest req;
+    AllowlistPolicy allowlist({"git"});
+    ConfirmPolicy confirmation({"git"});
+    ArgumentPatternPolicy patterns({";"});
+
+    // Listed programs are allowed and need confirmation
+    req.program = "git";
+    CHECK(allowlist.evaluate(req).kind == Decision::Kind::Allow);
+    CHECK(confirmation.evaluate(req).kind == Decision::Kind::Ask);
+
+    // Unlisted programs are denied by the allowlist but need no confirmation
+    req.program = "echo";
+    CHECK(allowlist.evaluate(req).kind == Decision::Kind::Deny);
+    CHECK(confirmation.evaluate(req).kind == Decision::Kind::Allow);
+
+    // Check command text with and without a forbidden pattern
+    req.args = {"hello"};
+    CHECK(patterns.evaluate(req).kind == Decision::Kind::Allow);
+
+    req.args = {"hello; goodbye"};
+    CHECK(patterns.evaluate(req).kind == Decision::Kind::Deny);
+}
+
+// Test 25: verify updating a cached key preserves size and refreshes its recency
+TEST(lru_update_and_statistics) {
+    LruCache<std::string, int> cache(2);
+    cache.put("a", 1);
+    cache.put("b", 2);
+
+    // Updating "a" should move it to the front without changing any stats
+    cache.put("a", 10);
+    CHECK_EQ(cache.size(), std::size_t{2});
+    CHECK_EQ(cache.keys_mru_to_lru(),
+             (std::vector<std::string>{"a", "b"}));
+    CHECK_EQ(cache.stats().hits, std::size_t{0});
+    CHECK_EQ(cache.stats().misses, std::size_t{0});
+    CHECK_EQ(cache.stats().evictions, std::size_t{0});
+
+    // Verify the updated value and count a hit and miss
+    const int* value = cache.get("a");
+    REQUIRE(value != nullptr);
+    CHECK_EQ(*value, 10);
+    CHECK(cache.get("missing") == nullptr);
+
+    cache.put("c", 3); // evict "b" because "a" was used most recently
+    CHECK(!cache.contains("b"));
+    CHECK_EQ(cache.stats().hits, std::size_t{1});
+    CHECK_EQ(cache.stats().misses, std::size_t{1});
+    CHECK_EQ(cache.stats().evictions, std::size_t{1});
+}
+
+// Test 26: verify erasing the head, middle, and tail preserves list order
+TEST(lru_erase_positions) {
+    LruCache<int, int> cache(4);
+    cache.put(1, 10);
+    cache.put(2, 20);
+    cache.put(3, 30);
+    cache.put(4, 40); // current order is 4, 3, 2, 1
+
+    REQUIRE(cache.erase(4)); // remove the head
+    CHECK_EQ(cache.keys_mru_to_lru(), (std::vector<int>{3, 2, 1}));
+
+    REQUIRE(cache.erase(2)); // remove the middle
+    CHECK_EQ(cache.keys_mru_to_lru(), (std::vector<int>{3, 1}));
+
+    REQUIRE(cache.erase(1)); // remove the tail
+    CHECK_EQ(cache.keys_mru_to_lru(), (std::vector<int>{3}));
+
+    REQUIRE(cache.erase(3)); // remove the only remaining node
+    CHECK(cache.keys_mru_to_lru().empty());
+    CHECK_EQ(cache.size(), std::size_t{0});
+    CHECK(!cache.erase(99)); // missing keys return false
+    CHECK_EQ(cache.stats().evictions, std::size_t{0}); // erasing isn't eviction
+}
+
+// Test 27: verify DFS reports a skill requiring itself
+TEST(graph_self_loop) {
+    DepGraph graph;
+    REQUIRE(graph.add_node("a"));
+    REQUIRE(graph.add_edge("a", "a")); // create a self-loop
+
+    std::vector<std::string> order;
+    std::string error;
+
+    CHECK(!graph.order_from("a", &order, &error));
+    CHECK_EQ(error, std::string("cycle: a -> a"));
+}
+
+// Test 28: verify dependency order and the exact three-node cycle message
+TEST(graph_three_node_chain_and_cycle) {
+    DepGraph graph;
+    REQUIRE(graph.add_node("a"));
+    REQUIRE(graph.add_node("b"));
+    REQUIRE(graph.add_node("c"));
+    REQUIRE(graph.add_edge("a", "b"));
+    REQUIRE(graph.add_edge("b", "c"));
+
+    std::vector<std::string> order;
+    std::string error;
+
+    // A chain should load its deepest requirement first
+    REQUIRE(graph.order_from("a", &order, &error));
+    CHECK_EQ(order, (std::vector<std::string>{"c", "b", "a"}));
+
+    // Connect the last skill back to the first
+    REQUIRE(graph.add_edge("c", "a"));
+    CHECK(!graph.order_from("a", &order, &error));
+    CHECK_EQ(error, std::string("cycle: a -> b -> c -> a"));
+}
+
+// Test 29: verify the repeated document and query words count only once
+TEST(index_repeated_words) {
+    SkillIndex index;
+    index.add(0, "csv csv report");
+    index.add(1, "csv table");
+    index.add(2, "table");
+
+    // Repeated words must not duplicate document IDs in a posting list
+    const auto* ids = index.postings("csv");
+    REQUIRE(ids != nullptr);
+    CHECK_EQ(*ids, (std::vector<std::size_t>{0, 1}));
+    CHECK_EQ(index.word_count(), std::size_t{3});
+
+    // Repeated query words must not inflate a document's score
+    CHECK_EQ(index.search("csv csv table", 3),
+             (std::vector<std::size_t>{1, 0, 2}));
+}
+
+
+
+
+
+
+
 
 int main(int argc, char** argv) { return mt::run_all(argc, argv); }
