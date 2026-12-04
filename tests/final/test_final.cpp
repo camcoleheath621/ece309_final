@@ -719,8 +719,29 @@ TEST(index_repeated_words) {
              (std::vector<std::size_t>{1, 0, 2}));
 }
 
+// Test 30: Verify a nested chain preserves the denying policy's decision
+TEST(pol_nested_chain_denies) {
+    auto inner = std::make_unique<PolicyChain>(); // create the inner chain
+    REQUIRE(inner->add(
+        std::make_unique<FixedPolicy>(Decision::Kind::Deny, "inner-deny")));
+
+    PolicyChain outer; // create the outer chain
+    REQUIRE(outer.add(
+        std::make_unique<FixedPolicy>(Decision::Kind::Allow, "outer-allow")));
+    REQUIRE(outer.add(std::move(inner))); // Transfer the inner chain to the outer chain
+
+    CommandRequest req;
+    req.program = "ls"; // create a command to evaluate
+    Decision decision = outer.evaluate(req);
+
+    // Preserve the original denial through both chains
+    CHECK(decision.kind == Decision::Kind::Deny);
+    CHECK_EQ(decision.policy, std::string("inner-deny"));
+    CHECK_EQ(decision.reason, std::string("fixed deny"));
+}
+
 //=======================================================================================================
-// Design Log Tests
+// Measurement Tests
 //=======================================================================================================
 
 // Heap Measurement: Compare top_k with a full sort on 100000 random numbers
@@ -728,7 +749,6 @@ TEST(heap_performance_comparison) {
     constexpr std::size_t item_count = 100000;
     constexpr std::size_t k = 10;
 
-    //
     std::mt19937 generator(309);
     std::uniform_int_distribution<int> distribution(-100000, 100000);
     std::vector<int> items;
@@ -983,6 +1003,5 @@ TEST(index_performance_comparison) {
                   << " linear_ms_per_query=" << linear_ms / query_count << '\n';
     }
 }
-
 
 int main(int argc, char** argv) { return mt::run_all(argc, argv); }
