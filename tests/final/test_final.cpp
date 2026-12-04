@@ -51,6 +51,7 @@
 #include <iostream> 
 #include <numeric> 
 #include <stdexcept>
+#include <limits>
 
 // =========================================================================
 // Memory — 4 examples
@@ -718,11 +719,270 @@ TEST(index_repeated_words) {
              (std::vector<std::size_t>{1, 0, 2}));
 }
 
+//=======================================================================================================
+// Design Log Tests
+//=======================================================================================================
 
+// Heap Measurement: Compare top_k with a full sort on 100000 random numbers
+TEST(heap_performance_comparison) {
+    constexpr std::size_t item_count = 100000;
+    constexpr std::size_t k = 10;
 
+    //
+    std::mt19937 generator(309);
+    std::uniform_int_distribution<int> distribution(-100000, 100000);
+    std::vector<int> items;
+    items.reserve(item_count);
 
+    // Generate identical inputs before timing
+    for (std::size_t i = 0; i < item_count; ++i) {
+        items.push_back(distribution(generator));
+    }
+    auto sorted = items;
 
+    // Measure selecting the ten largest items with the heap
+    auto start = std::chrono::steady_clock::now();
+    auto actual = top_k(items, k);
+    auto finish = std::chrono::steady_clock::now();
+    double heap_ms =
+        std::chrono::duration<double, std::milli>(finish - start).count();
 
+    // Measure sorting every item in descending order
+    start = std::chrono::steady_clock::now();
+    std::sort(sorted.begin(), sorted.end(), std::greater<int>{});
+    finish = std::chrono::steady_clock::now();
+    double sort_ms =
+        std::chrono::duration<double, std::milli>(finish - start).count();
+
+    // Verify both methods selected exactly the same values
+    sorted.resize(k);
+    CHECK_EQ(actual, sorted);
+
+    std::cout << "[measurement] heap n=" << item_count
+              << " k=" << k
+              << " top_k_ms=" << heap_ms
+              << " full_sort_ms=" << sort_ms << '\n';
+}
+
+// Tree Measurement: Compare plain BST and AVL heights and timings, then measure AVL removals
+TEST(bst_performance_comparison) {
+    // Test-only nodes for an unbalanced comparison tree
+    struct PlainNode {
+        MemoryRecord rec;
+        std::size_t left;
+        std::size_t right;
+    };
+
+    const std::size_t none = std::numeric_limits<std::size_t>::max();
+    std::mt19937 generator(309);
+
+    // Run both required 1000-node cases and the 10000-node bonus workload
+    for (std::size_t count : {std::size_t{1000}, std::size_t{10000}}) {
+        for (bool shuffle_input : {false, true}) {
+            std::vector<std::uint64_t> ids;
+
+            // Prepare the insertion order outside the measured section
+            for (std::uint64_t id = 1; id <= count; ++id) {
+                ids.push_back(id);
+            }
+            if (shuffle_input) {
+                std::shuffle(ids.begin(), ids.end(), generator);
+            }
+
+            std::vector<PlainNode> plain;
+            plain.reserve(count);
+            std::size_t plain_height = 0;
+
+            // Insert the records without performing any balancing
+            auto start = std::chrono::steady_clock::now();
+            for (std::uint64_t id : ids) {
+                std::size_t current = 0;
+                std::size_t parent = none;
+                std::size_t depth = 1;
+                bool go_left = false;
+
+                // Find an empty child position in the plain BST
+                while (current != none && !plain.empty()) {
+                    parent = current;
+                    go_left = id < plain[current].rec.id;
+                    current = go_left ? plain[current].left : plain[current].right;
+                    ++depth;
+                }
+
+                std::size_t index = plain.size();
+                plain.push_back({MemoryRecord{id, "m" + std::to_string(id)},
+                                 none, none});
+
+                // Connect the new node to its parent
+                if (parent != none) {
+                    if (go_left) {
+                        plain[parent].left = index;
+                    } else {
+                        plain[parent].right = index;
+                    }
+                }
+
+                plain_height = std::max(plain_height, depth);
+            }
+            auto finish = std::chrono::steady_clock::now();
+            double plain_ms =
+                std::chrono::duration<double, std::milli>(finish - start).count();
+
+            MemoryIndex avl;
+
+            // Insert the same records into the project AVL
+            start = std::chrono::steady_clock::now();
+            for (std::uint64_t id : ids) {
+                REQUIRE(avl.insert({id, "m" + std::to_string(id)}));
+            }
+            finish = std::chrono::steady_clock::now();
+            double avl_ms =
+                std::chrono::duration<double, std::milli>(finish - start).count();
+
+            CHECK_EQ(plain.size(), count);
+            CHECK_EQ(avl.size(), count);
+
+            const auto height_limit = static_cast<std::size_t>(
+                std::ceil(1.45 * std::log2(count + 2)));
+            CHECK(avl.height() <= height_limit);
+
+            // Sequential insertion must produce a plain BST chain
+            if (!shuffle_input) {
+                CHECK_EQ(plain_height, count);
+            }
+
+            // Verify both trees contain every original record
+            for (std::uint64_t id = 1; id <= count; ++id) {
+                const MemoryRecord* rec = avl.find(id);
+                REQUIRE(rec != nullptr);
+                CHECK_EQ(rec->text, "m" + std::to_string(id));
+
+                std::size_t current = 0;
+                while (current != none && plain[current].rec.id != id) {
+                    current = id < plain[current].rec.id
+                        ? plain[current].left : plain[current].right;
+                }
+                REQUIRE(current != none);
+                CHECK_EQ(plain[current].rec.text, "m" + std::to_string(id));
+            }
+
+            std::cout << "[measurement] tree n=" << count
+                      << " order=" << (shuffle_input ? "shuffled" : "sequential")
+                      << " plain_height=" << plain_height
+                      << " avl_height=" << avl.height()
+                      << " plain_insert_ms=" << plain_ms
+                      << " avl_insert_ms=" << avl_ms << '\n';
+
+            // Measure random removals from the large AVL workload
+            if (count == 10000) {
+                std::shuffle(ids.begin(), ids.end(), generator);
+                const std::size_t remove_count = count / 2;
+
+                start = std::chrono::steady_clock::now();
+                for (std::size_t i = 0; i < remove_count; ++i) {
+                    REQUIRE(avl.remove(ids[i]));
+                }
+                finish = std::chrono::steady_clock::now();
+                double remove_ms =
+                    std::chrono::duration<double, std::milli>(finish - start).count();
+
+                CHECK_EQ(avl.size(), count - remove_count);
+                const auto remaining_limit = static_cast<std::size_t>(
+                    std::ceil(1.45 * std::log2(avl.size() + 2)));
+                CHECK(avl.height() <= remaining_limit);
+
+                // Check absent records and every remaining record
+                for (std::size_t i = 0; i < ids.size(); ++i) {
+                    const MemoryRecord* rec = avl.find(ids[i]);
+                    if (i < remove_count) {
+                        CHECK(rec == nullptr);
+                    } else {
+                        REQUIRE(rec != nullptr);
+                        CHECK_EQ(rec->text, "m" + std::to_string(ids[i]));
+                    }
+                }
+
+                std::cout << "[measurement] AVL removals=" << remove_count
+                          << " starting_order="
+                          << (shuffle_input ? "shuffled" : "sequential")
+                          << " remove_ms=" << remove_ms
+                          << " remaining_height=" << avl.height() << '\n';
+            }
+        }
+    }
+}
+
+// Skill Measurements: Compare indexed and linear search at the required document counts
+TEST(index_performance_comparison) {
+    constexpr std::size_t repeats = 10;
+    const std::vector<std::string> queries{
+        "csv numbers", "group3 table", "missingword"
+    };
+
+    for (std::size_t count : {std::size_t{100}, std::size_t{1000},
+                              std::size_t{5000}}) {
+        SkillIndex index;
+        std::vector<std::string> docs;
+        docs.reserve(count);
+
+        // Generate documents and build the index before timing
+        for (std::size_t id = 0; id < count; ++id) {
+            std::string text = id % 2 == 0
+                ? "csv report numbers "
+                : "table format numbers ";
+            text += "group" + std::to_string(id % 20);
+
+            docs.push_back(text);
+            index.add(id, text);
+        }
+
+        // Verify ranking against the provided linear baseline
+        for (const std::string& query : queries) {
+            CHECK_EQ(index.search(query, 10), linear_search(docs, query, 10));
+        }
+
+        std::size_t index_checksum = 0;
+        std::size_t linear_checksum = 0;
+
+        // Measure repeated indexed searches
+        auto start = std::chrono::steady_clock::now();
+        for (std::size_t repeat = 0; repeat < repeats; ++repeat) {
+            for (const std::string& query : queries) {
+                auto result = index.search(query, 10);
+                index_checksum += result.size();
+                for (std::size_t id : result) {
+                    index_checksum += id;
+                }
+            }
+        }
+        auto finish = std::chrono::steady_clock::now();
+        double index_ms =
+            std::chrono::duration<double, std::milli>(finish - start).count();
+
+        // Measure the same queries with linear search
+        start = std::chrono::steady_clock::now();
+        for (std::size_t repeat = 0; repeat < repeats; ++repeat) {
+            for (const std::string& query : queries) {
+                auto result = linear_search(docs, query, 10);
+                linear_checksum += result.size();
+                for (std::size_t id : result) {
+                    linear_checksum += id;
+                }
+            }
+        }
+        finish = std::chrono::steady_clock::now();
+        double linear_ms =
+            std::chrono::duration<double, std::milli>(finish - start).count();
+
+        CHECK_EQ(index_checksum, linear_checksum); // Consume the timed results
+        const double query_count = static_cast<double>(repeats * queries.size());
+
+        std::cout << "[measurement] index documents=" << count
+                  << " queries=" << query_count
+                  << " indexed_ms_per_query=" << index_ms / query_count
+                  << " linear_ms_per_query=" << linear_ms / query_count << '\n';
+    }
+}
 
 
 int main(int argc, char** argv) { return mt::run_all(argc, argv); }
